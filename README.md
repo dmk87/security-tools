@@ -9,6 +9,8 @@
 1. [php-fastpanel-check.sh — аудит PHP, FASTPANEL и обновлений ОС (защита от PHP2Shell)](#1--php-fastpanel-checksh--аудит-php-fastpanel-и-обновлений-ос)
 2. [mptcp-check.sh — проверка и защита сервера от уязвимости MPTCP](#2-%EF%B8%8F-mptcp-checksh--проверка-и-защита-сервера-от-уязвимости-mptcp)
 3. [php-upload-progress-check.sh — аудит php-fpm на вектор session.upload_progress](#3--php-upload-progress-checksh--аудит-php-fpm-на-вектор-sessionupload_progress)
+4. [check_php_cve.sh — аудит критических уязвимостей PHP (декабрь 2026: mod_php, JIT, кодировки)](#4--check_php_cvesh--аудит-критических-уязвимостей-php-декабрь-2026)
+5. [patch_php_apache_400.sh — временная защита Apache от CVE-2026-151113](#5-%EF%B8%8F-patch_php_apache_400sh--временная-защита-apache-от-cve-2026-151113)
 
 ---
 
@@ -128,6 +130,7 @@ echo "net.mptcp.enabled = 0" >> /etc/sysctl.d/99-disable-mptcp.conf   # пере
 
 Отключение MPTCP не влияет на обычную работу сети: протокол используется лишь для агрегации нескольких путей соединения. Если он вам не нужен — вы ничего не заметите.
 
+---
 
 ## 3. 🛡️ `php-upload-progress-check.sh` — аудит php-fpm на вектор session.upload_progress
 
@@ -167,34 +170,91 @@ chmod +x php-upload-progress-check.sh
 | `[ПРЕДУПРЕЖДЕНИЕ]` | `upload_progress` включён хотя бы в одном контексте, рассинхрона handler'ов не найдено | Отключить в `php.ini` всех версий, во всех пулах FPM и в `.user.ini` |
 | `[КРИТИЧНО]` | `upload_progress` включён **и** найден рассинхрон `serialize_handler` (запись ≠ чтение или смена handler'а в коде) | Оба исправления из строки выше — вектор готов к десериализации |
 
-
 ### 🧰 Быстрое исправление
 
 Если вердикт не `[ОК]`, выключите вектор у **каждого** бинарника php-fpm (скрипт сам найдёт конфиг, допишет параметр при его отсутствии и мягко перезагрузит только запущенные службы — работает и для FASTPANEL `/opt/fphp`, и для системных версий):
 
 ```bash
-for BIN in \$(find /usr/sbin /opt -maxdepth 3 -name 'php-fpm*' -type f -executable 2>/dev/null); do
-  INI=(BIN -i 2>/dev/null | awk -F' => ' '/^Loaded Configuration File/{print \$2}')
-  if [ -f "\$INI" ]; then
-    grep -qE '^;?[[:space:]]*session\.upload_progress\.enabled' "\$INI" \
-      && sudo sed -i -E 's/^;?[[:space:]]*session\.upload_progress\.enabled.*/session.upload_progress.enabled = Off/' "\$INI" \
-      || echo "session.upload_progress.enabled = Off" | sudo tee -a "\$INI" >/dev/null
+for BIN in $(find /usr/sbin /opt -maxdepth 3 -name 'php-fpm*' -type f -executable 2>/dev/null); do
+  INI=$("$BIN" -i 2>/dev/null | awk -F' => ' '/^Loaded Configuration File/{print $2}')
+  if [ -f "$INI" ]; then
+    grep -qE '^;?[[:space:]]*session\.upload_progress\.enabled' "$INI" \
+      && sudo sed -i -E 's/^;?[[:space:]]*session\.upload_progress\.enabled.*/session.upload_progress.enabled = Off/' "$INI" \
+      || echo "session.upload_progress.enabled = Off" | sudo tee -a "$INI" >/dev/null
   fi
 done
-systemctl list-units --type=service --state=running --no-legend | awk '/fphp|php.*fpm/{print \$1}' | xargs -r sudo systemctl reload
+systemctl list-units --type=service --state=running --no-legend | awk '/fphp|php.*fpm/{print $1}' | xargs -r sudo systemctl reload
 ```
 
 Перезагрузка конфигурации (`reload`) нужна, чтобы новые настройки попали в работающие процессы без обрыва текущих соединений (если служба была остановлена, изменения применятся при её следующем запуске).
-
 
 Перезапуск нужен, чтобы новые настройки попали в работающие процессы — именно на это смотрит `php-fastpanel-check.sh` из раздела 1.
 
 ---
 
+## 4. 🔍 `check_php_cve.sh` — аудит критических уязвимостей PHP (декабрь 2026)
+
+Диагностический скрипт в режиме **только для чтения** (ничего не меняет). Проверяет серверы под управлением **FASTPANEL** (и стандартные LAMP/LEMP-стеки) на подверженность пяти критическим уязвимостям PHP, закрытым в релизах от 17 декабря 2026 года (`8.2.37`, `8.3.38`, `8.4.29`, `8.5.14`, `8.6.1`).
+
+### ⚡ Быстрый старт
+
+Одна команда — и готово:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/dmk87/security-tools/main/check_php_cve.sh | tr -d '\r' | sudo bash
+```
+
+Классический вариант — скачать, посмотреть, запустить:
+
+```bash
+curl -O https://raw.githubusercontent.com/dmk87/security-tools/main/check_php_cve.sh
+less check_php_cve.sh
+chmod +x check_php_cve.sh
+sudo ./check_php_cve.sh
+```
+
+### 🔍 Проверяемые векторы (CVE)
+
+| CVE | Компонент | Условие эксплуатации | Что проверяет скрипт |
+|---|---|---|---|
+| **CVE-2026-150630** | `mod_php` | Аварийное завершение вложенного скрипта через SSI или `virtual()` | Активность `php_module` в Apache и список сайтов на `mod_php` |
+| **CVE-2026-151113** | `mod_php` | Обработка некорректных `multipart`-запросов при PHP-обработчике ошибки `400` / `500` | Наличие защитной директивы `ErrorDocument 400 default` в Apache |
+| **CVE-2026-150691** | OPcache JIT | Включённый JIT-компилятор с общим кэшем у нескольких процессов | Значения `opcache.jit` и `opcache.jit_buffer_size` в CLI и FPM |
+| **CVE-2026-128988** | `escapeshellcmd()`, `mail()` | Использование азиатских кодировок (`GBK`, `Big5`, `Shift_JIS`) или рассинхрон кодировок | Параметр `default_charset` во всех интерпретаторах PHP |
+| **CVE-2026-151070** | `mysqlnd` | Соединение с MySQL / MariaDB в кодировке `gb18030` | Системные переменные `character_set_*` в MySQL / MariaDB |
+
+Дополнительно скрипт выводит **маршрутизацию Nginx** (`proxy_pass` / `fastcgi_pass`), чтобы отделить фронтенд-проекты на Node.js / Next.js от PHP-бэкендов, и проверяет **открытые порты** (`ss -tulpn`) Apache (`:81`) и Node.js (`:3000–3049`).
+
+---
+
+## 5. 🛡️ `patch_php_apache_400.sh` — временная защита Apache от CVE-2026-151113
+
+Идемпотентный скрипт для применения временного обходного пути (workaround) на серверах, где используются сайты в режиме **Модуль Apache (`mod_php`)** и их пока нельзя перевести на PHP-FPM.
+
+### ⚡ Быстрый старт
+
+Одна команда — и готово:
+
+```bash
+curl -sSL https://raw.githubusercontent.com/dmk87/security-tools/main/patch_php_apache_400.sh | tr -d '\r' | sudo bash
+```
+
+> **Требуется root:** скрипт вносит правило в конфигурацию Apache (`/etc/apache2/conf-available/security.conf` для Debian/Ubuntu или `/etc/httpd/conf.d/security-cve-400.conf` для RHEL/AlmaLinux) и выполняет мягкую перезагрузку службы.
+
+### 🔍 Как работает защита
+
+1. Проверяет, установлен ли Apache и загружен ли `mod_php` — если модуль не активен, скрипт завершается без изменений.
+2. Проверяет, не добавлена ли директива `ErrorDocument 400 default` ранее (защита от дублирования при повторном запуске).
+3. Добавляет `ErrorDocument 400 default` (возвращает стандартную заглушку Apache вместо PHP-обработчика на ошибку `400 Bad Request`), проверяет синтаксис через `configtest` и выполняет `systemctl reload` без разрыва текущих соединений. При любой ошибке синтаксиса изменения автоматически откатываются.
+
+> **Рекомендация:** это временная мера до выхода патчей в репозиториях ОС (`apt update && apt upgrade`) или перевода сайтов в FASTPANEL в режим **PHP-FPM** с последующим отключением модуля (`a2dismod php8.x && systemctl reload apache2`).
+
+---
+
 ## ⚠️ Важные замечания
 
-- **Временная защита для MPTCP — не замена патчу.** Обновите ядро (`apt update && apt upgrade` / `dnf update`) и перезагрузитесь, чтобы вернуться к постоянному решению.
-- Скрипт `php-fastpanel-check.sh` работает строго в режиме чтения и **не** вносит изменений в конфигурацию без вашего участия.
+- **Временные меры защиты (MPTCP и `ErrorDocument 400 default`) не заменяют полноценное обновление.** Своевременно обновляйте ядро и пакеты PHP (`apt update && apt upgrade` / `dnf update`).
+- Диагностические скрипты (`php-fastpanel-check.sh`, `php-upload-progress-check.sh`, `check_php_cve.sh`) работают строго в режиме чтения и **не** вносит изменений в конфигурацию без вашего участия.
 - Перед запуском любого стороннего кода загляните в него глазами — исходники всех скриптов открыты.
 
 ## 📄 Лицензия
