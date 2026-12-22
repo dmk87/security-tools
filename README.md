@@ -11,7 +11,8 @@
 3. [php-upload-progress-check.sh — аудит php-fpm на вектор session.upload_progress](#3--php-upload-progress-checksh--аудит-php-fpm-на-вектор-sessionupload_progress)
 4. [check_php_cve.sh — аудит критических уязвимостей PHP (декабрь 2026: mod_php, JIT, кодировки)](#4--check_php_cvesh--аудит-критических-уязвимостей-php-декабрь-2026)
 5. [patch_php_apache_400.sh — временная защита Apache от CVE-2026-151113](#5-%EF%B8%8F-patch_php_apache_400sh--временная-защита-apache-от-cve-2026-151113)
-6. [cve-2026-145930.sh — проверка и защита от уязвимости kTLS (Dirty Wrap)](#6--cve-2026-145930sh--проверка-и-защита-от-уязвимости-ktls-dirty-wrap)
+6. [cve-2026-145930.sh — защита ядра от Dirty Wrap](#6-%EF%B8%8F-cve-2026-145930sh--защита-ядра-от-dirty-wrap)
+
 
 
 
